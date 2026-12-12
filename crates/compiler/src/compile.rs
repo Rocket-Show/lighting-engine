@@ -2779,6 +2779,12 @@ pub fn compile(project: &Project, options: &Options) -> Result<Compiled, Compile
         } else {
             0
         },
+        // none where it is not above 0 (the default tempo)
+        bpm: if project.beats_per_minute > 0.0 {
+            fix(project.beats_per_minute)
+        } else {
+            0
+        },
     };
 
     let data = compiler.writer.into_data();

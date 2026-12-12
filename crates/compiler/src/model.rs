@@ -1150,6 +1150,8 @@ bean! {
         "uuid" => uuid: Option<String> = None, text;
         "name" => name: Option<String> = None, text;
         "masterDimmerValue" => master_dimmer_value: f64 = 1.0, num;
+        /// The tempo of the project, which is played where no composition sets one (0 where it is not written: none).
+        "beatsPerMinute" => beats_per_minute: f64 = 0.0, num;
         "selectedPresetUuid" => selected_preset_uuid: Option<String> = None, text;
         "selectedStepUuid" => selected_step_uuid: Option<String> = None, text;
         "stepPreviewRunning" => step_preview_running: bool = false, boolean;

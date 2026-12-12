@@ -1,10 +1,10 @@
-# The compiled show format, version 1.0
+# The compiled show format, version 1.1
 
 A compiled show is a project with everything fixed already worked out, laid out so the engine reads it in place. The
 compiler (`crates/compiler`) writes it, the core (`crates/core`) reads it. This document specifies the bytes;
 `concept.md`, section 6, says why the format is the way it is.
 
-Status: version 1.0, 11 November 2026. No device has shipped with it, so it may still change without a new major version
+Status: version 1.1, 12 December 2026 (1.0 of 11 November 2026 plus the tempo of the project). No device has shipped with it, so it may still change without a new major version
 until the first firmware is released. The tables of the records below are written from `crates/core/src/format.rs` by
 `tools/format-tables.py`, which CI checks.
 
@@ -44,7 +44,7 @@ until the first firmware is released. The tables of the records below are writte
 | -----: | -------- | ---------------------------------------------------------------- |
 |      0 | 4 bytes  | the magic number, the ASCII letters `RSLE`                       |
 |      4 | `u16`    | the major version of the format (1)                              |
-|      6 | `u16`    | the minor version of the format (0)                              |
+|      6 | `u16`    | the minor version of the format (1)                              |
 |      8 | `u32`    | the feature bits the show needs (section 4)                      |
 |     12 | `u32`    | the behaviour version of the compiler which wrote it (section 3) |
 |     16 | `u32`    | the length of the whole file in bytes                            |
@@ -77,7 +77,10 @@ which were on two, or the other way round.
 1. **The major version** changes when a reader of the old one could not safely skip what is new. A reader refuses a show
    of another major version.
 2. **The minor version** counts additions a reader may skip: a new optional chunk, a new field in the reserved bytes of
-   a record. A reader accepts any minor version.
+   a record, a new field at the end of the [Root](#root). A reader accepts any minor version, and reads a field the
+   root of an older minor version doesn't have yet as 0.
+   - 1.1: `bpm` at the end of the root, the tempo of the project (`beatsPerMinute` of the project JSON), played where
+     no composition sets one.
 3. **A feature bit for each new ability** (section 4). The compiler sets only the bits a show uses, and a reader refuses
    a show with a bit it doesn't know. This is what lets a newer compiler write a show an older engine plays.
 4. **The behaviour version** (12 in the header, `BEHAVIOUR_VERSION` in the core) counts up with every change of the
@@ -297,7 +300,7 @@ like replace, but following the presets). `audio_band` 0 full, 1 bass, 2 mid, 3 
 
 ### Root
 
-Where everything is. 96 bytes.
+Where everything is. 104 bytes.
 
 | Offset | Field | Type | Holds |
 | -----: | ----- | ---- | ----- |
@@ -318,6 +321,7 @@ Where everything is. 96 bytes.
 | 84 | `max_holds` | `u32` | the most hold points a composition has |
 | 88 | `universes` | `u32` |  |
 | 92 | `audio_history` | `u32` | the frames of audio the pixel effects look back over (0 for a show which follows none) |
+| 96 | `bpm` | `i64` | the tempo of the project, which a preview and the scenes follow where no composition sets one (0: none, the default tempo; since minor version 1) |
 
 ### Fixture
 

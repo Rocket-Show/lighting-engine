@@ -14,10 +14,10 @@ use alloc::vec::Vec;
 
 pub const MAGIC: [u8; 4] = *b"RSLE";
 pub const FORMAT_MAJOR: u16 = 1;
-pub const FORMAT_MINOR: u16 = 0;
+pub const FORMAT_MINOR: u16 = 1;
 
 /// Counts up with every change of the engine which changes the values it comes to.
-pub const BEHAVIOUR_VERSION: u32 = 1;
+pub const BEHAVIOUR_VERSION: u32 = 2;
 
 pub const HEADER_SIZE: usize = 48;
 pub const CHUNK_ENTRY_SIZE: usize = 12;
@@ -331,8 +331,24 @@ record!(
         universes: u32,
         /// the frames of audio the pixel effects look back over (0 for a show which follows none)
         audio_history: u32,
+        /// the tempo of the project, which a preview and the scenes follow where no composition sets one (0: none, the
+        /// default tempo; since minor version 1)
+        bpm: i64,
     }
 );
+
+/// The size of the root record of minor version 0, before the tempo of the project.
+const ROOT_SIZE_MINOR_0: usize = Root::SIZE - 8;
+
+/// The root record of a show at its offset, as long as the minor version of the show wrote it: what a later minor
+/// version added reads as 0.
+fn read_root(bytes: &[u8], at: usize, minor: u16) -> Option<Root> {
+    let size = if minor < 1 { ROOT_SIZE_MINOR_0 } else { Root::SIZE };
+    let mut root = [0u8; Root::SIZE];
+    root.get_mut(..size)?
+        .copy_from_slice(bytes.get(at..at.checked_add(size)?)?);
+    Root::read(&root, 0)
+}
 
 record!(
     /// A fixture of the project.
@@ -1076,7 +1092,7 @@ impl<'a> Show<'a> {
             }
 
             if kind == CHUNK_SHOW {
-                root = Some(Root::read(bytes, offset as usize).ok_or(ShowError::Corrupt)?);
+                root = Some(read_root(bytes, offset as usize, header.minor).ok_or(ShowError::Corrupt)?);
             } else if kind == CHUNK_PATCH {
                 patch = Some(List::<Patch>::new(offset, length / Patch::SIZE as u32));
             }

@@ -274,7 +274,7 @@ struct Frame {
     /// the position played
     time: Ns,
     layers: usize,
-    /// the tempo of the composition playing (or selected in the project), none without one
+    /// the tempo of the composition playing (or selected in the project), else of the project, none without one
     programmed_bpm: Option<Fix>,
     /// the tempo of the beat clock
     clock_bpm: Fix,
@@ -627,9 +627,13 @@ impl<'a> Engine<'a> {
         self.show.get(self.show.root.compositions, index as usize)
     }
 
-    /// the tempo of the composition playing, or else of the one selected in the project
+    /// the tempo of the composition playing, or else of the one selected in the project, or else of the project
     fn programmed_bpm(&self) -> Option<Fix> {
-        self.tempo_composition().map(|composition| composition.bpm)
+        match self.tempo_composition() {
+            Some(composition) => Some(composition.bpm),
+            None if self.show.root.bpm > 0 => Some(self.show.root.bpm),
+            None => None,
+        }
     }
 
     fn is_player(&self) -> bool {
@@ -874,7 +878,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The tempo the steps following the beat are played at: the one of the composition, or else the default one.
+    /// The tempo the steps following the beat are played at: the one of the composition, or else of the project, or else
+    /// the default one.
     fn steps_bpm(&self) -> Fix {
         self.programmed_bpm().unwrap_or(DEFAULT_BPM)
     }
