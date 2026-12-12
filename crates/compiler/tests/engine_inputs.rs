@@ -320,6 +320,75 @@ fn what_follows_the_beat_runs_on_the_tempo_from_outside() {
 }
 
 #[test]
+fn what_follows_the_beat_runs_on_the_tempo_of_the_project_without_a_composition() {
+    // a sine of one beat on the dimmer: at its top a quarter of a beat in
+    let curve = json!([{ "type": "curve", "uuid": "curve", "curveType": "sine", "lengthMode": "beats", "lengthBeats": 1, "capabilities": [{ "type": "ColorIntensity", "color": "Red" }] }]);
+    let mut project = par_project(look(json!([])), curve, json!({}));
+    project["beatsPerMinute"] = json!(60);
+    let of_project = compiled(project.clone());
+
+    // the scenes picked by hand: at the tempo of 60 of the project a beat lasts a second
+    let mut memory = Vec::new();
+    let mut player = Player::new(&of_project, &mut memory);
+    player.engine.play_live(0);
+    player.engine.live_scene(0, 0, true);
+    assert_eq!(player.now(250)[11], 255);
+    assert_eq!(player.now(750)[11], 0);
+
+    // the tempo from outside goes before it, and the project's is played again when there is none anymore
+    player.engine.set_tempo(1_000_000, 120.0);
+    assert_eq!(player.now(1125)[11], 255);
+    player.engine.set_tempo(1_500_000, 0.0);
+    assert_eq!(player.now(1750)[11], 255);
+
+    // the preview of a scene
+    let mut memory = Vec::new();
+    let mut player = Player::new(&of_project, &mut memory);
+    player.engine.play_preview(false);
+    player.engine.select_scene(0, true);
+    assert_eq!(player.at(250)[11], 255);
+    assert_eq!(player.at(750)[11], 0);
+
+    // a composition selected in the project sets the tempo instead
+    project["compositions"] = json!([{ "uuid": "composition", "name": "Song", "beatsPerMinute": 120 }]);
+    project["selectedCompositionUuid"] = json!("composition");
+    let with_composition = compiled(project);
+    let mut memory = Vec::new();
+    let mut player = Player::new(&with_composition, &mut memory);
+    player.engine.play_preview(false);
+    player.engine.select_scene(0, true);
+    assert_eq!(player.at(125)[11], 255);
+    assert_eq!(player.at(375)[11], 0);
+}
+
+#[test]
+fn a_show_of_the_minor_version_0_has_no_tempo_of_the_project() {
+    let curve = json!([{ "type": "curve", "uuid": "curve", "curveType": "sine", "lengthMode": "beats", "lengthBeats": 1, "capabilities": [{ "type": "ColorIntensity", "color": "Red" }] }]);
+    let mut project = par_project(look(json!([])), curve, json!({}));
+    project["beatsPerMinute"] = json!(60);
+    let mut compiled = compiled(project);
+    let read = Show::check(&compiled.show).expect("the show passes its check");
+    assert_eq!(read.root.bpm, 60 << 32);
+    let audio_history = read.root.audio_history;
+
+    // the same show as if written before the tempo of the project: its root ends before it
+    compiled.show[6..8].copy_from_slice(&0u16.to_le_bytes());
+    let crc = checksum(&compiled.show);
+    compiled.show[20..24].copy_from_slice(&crc.to_le_bytes());
+    let read = Show::check(&compiled.show).expect("a show of the minor version 0 passes its check");
+    assert_eq!(read.root.bpm, 0);
+    assert_eq!(read.root.audio_history, audio_history);
+
+    // played at the default tempo of 120
+    let mut memory = Vec::new();
+    let mut player = Player::new(&compiled, &mut memory);
+    player.engine.play_live(0);
+    player.engine.live_scene(0, 0, true);
+    assert_eq!(player.now(125)[11], 255);
+    assert_eq!(player.now(375)[11], 0);
+}
+
+#[test]
 fn the_timeline_holds_and_goes_on() {
     let mut project = par_project(
         look(json!([])),
