@@ -397,6 +397,19 @@ pub fn preset_intensity(preset: &Preset, scene: Option<&Scene>, region: Option<(
     scene_intensity * own_intensity
 }
 
+/// How far a preset has faded in a while after its scene was faded to in the preview. One which starts later in its
+/// scene, or fades in before it, is there from the start, like in the rest of the preview.
+fn preset_fade_in(preset: &Preset, passed: Ns) -> f32 {
+    if preset.flags & (preset_flag::START | preset_flag::FADE_IN_PRE) != 0
+        || preset.fade_in <= 0
+        || passed >= preset.fade_in
+    {
+        return 1.0;
+    }
+
+    transition_curve(preset.fade_in_curve, ratio(passed, preset.fade_in))
+}
+
 impl<'a> Engine<'a> {
     /// Build the working state of a checked show in the memory handed over.
     pub fn new(show: Show<'a>, memory: &'a mut [u32], now_us: u64) -> Result<Engine<'a>, ShowError> {
@@ -466,6 +479,11 @@ impl<'a> Engine<'a> {
     /// Preview what is selected: the selected preset alone (solo, or while no scene is selected), or
     /// else the selected scenes.
     pub fn play_preview(&mut self, solo: bool) {
+        if self.rt.mode != Mode::Preview {
+            // the scenes picked by hand before are none of its fades
+            self.live_reset();
+        }
+
         self.rt.mode = Mode::Preview;
         self.rt.solo = solo;
     }
@@ -494,8 +512,36 @@ impl<'a> Engine<'a> {
         self.rt.step_preview_start = us_to_ns(start_us);
     }
 
+    /// A scene is selected for the preview, or no longer: at once, without its fades.
     pub fn select_scene(&mut self, scene: u32, selected: bool) {
         put(self.m.scene_selected, scene as usize, selected as u32);
+    }
+
+    /// A scene is selected for the preview, or no longer, with its fades: from this moment on it fades in over its fade
+    /// in time (its presets over theirs), or fades out over its fade out time on top of or below the scenes selected.
+    /// What its presets play stays what the preview plays of them. `live_reset` ends all of these fades at once.
+    pub fn fade_scene(&mut self, now_us: u64, scene: u32, selected: bool) {
+        let now = to_ns(now_us);
+        let record = match self.show.get(self.show.root.scenes, scene as usize) {
+            Some(record) => record,
+            None => return,
+        };
+
+        let was_selected = get(self.m.scene_selected, scene as usize) != 0;
+        let clock = self.rt.live.advance(&self.rt.beat, now);
+        let index = scene as usize * 2;
+        let mut slot = LiveSlot::load(self.m.live, index);
+
+        // it was selected, or no longer, at once since its last fade
+        if was_selected && !slot.is_on() {
+            slot = LiveSlot::on_for_long();
+        } else if !was_selected && slot.is_on() {
+            slot = LiveSlot::default();
+        }
+
+        live::set_scene(&mut slot, &record, false, selected, clock, self.rt.live.beats, now);
+        slot.store(self.m.live, index);
+        self.select_scene(scene, selected);
     }
 
     pub fn clear_scenes(&mut self) {
@@ -723,7 +769,8 @@ impl<'a> Engine<'a> {
             .set_speed(&self.rt.beat, fix_from_f32(speed), to_ns(now_us));
     }
 
-    /// Turn all scenes picked by hand off at once and start their clock anew.
+    /// Turn all scenes picked by hand off at once and start their clock anew. Of the preview, it ends the fades of the
+    /// scenes: the ones selected are on, the others off.
     pub fn live_reset(&mut self) {
         for word in self.m.live.iter_mut() {
             *word = 0;
@@ -902,7 +949,7 @@ impl<'a> Engine<'a> {
         let phased = preset.flags & preset_flag::PHASED != 0;
 
         if !layer.has(LAYER_REGION) {
-            layer.intensity = preset_intensity(&preset, scene.as_ref(), None, time);
+            layer.intensity = scene_level * preset_intensity(&preset, scene.as_ref(), None, time);
             layer.effect_time = time;
 
             if self.rt.step_preview_running {
@@ -1088,8 +1135,10 @@ impl<'a> Engine<'a> {
 
     // (a function of its own, see the module frame)
     #[cfg_attr(target_family = "wasm", inline(never))]
-    fn preview_layers(&mut self, time: Ns) -> usize {
+    fn preview_layers(&mut self, time: Ns, now: Ns) -> usize {
         let mut count = 0;
+        // the clock the presets of a scene fading in fade in on
+        let clock = self.rt.live.advance(&self.rt.beat, now);
         let any_scene = self.m.scene_selected.iter().any(|selected| *selected != 0);
 
         if self.rt.solo || !any_scene {
@@ -1105,7 +1154,10 @@ impl<'a> Engine<'a> {
 
         // the scenes at the bottom first, the first preset of a scene is its topmost layer
         for scene_index in (0..self.show.root.scenes.len()).rev() {
-            if get(self.m.scene_selected, scene_index) == 0 {
+            let selected = get(self.m.scene_selected, scene_index) != 0;
+            let slot = LiveSlot::load(self.m.live, scene_index * 2);
+
+            if !selected && !slot.is_playing() {
                 continue;
             }
 
@@ -1114,12 +1166,29 @@ impl<'a> Engine<'a> {
                 None => continue,
             };
 
+            // selected at once (or no longer) in between: whatever is left of its last fade is over
+            let fading = slot.is_playing() && slot.is_on() == selected;
+
+            if !selected && (!fading || slot.is_over(&scene, false, now)) {
+                continue;
+            }
+
+            let scene_level = if fading { slot.level(&scene, false, now) } else { 1.0 };
+
             for preset_index in (0..scene.presets.len()).rev() {
-                if let Some(preset) = self.show.get(scene.presets, preset_index) {
-                    let mut layer = Self::new_layer(preset as u32, scene_index as i32);
-                    self.finish_layer(&mut layer, time, 1.0);
-                    self.push_layer(&mut count, &layer);
-                }
+                let preset_number = match self.show.get(scene.presets, preset_index) {
+                    Some(preset) => preset as u32,
+                    None => continue,
+                };
+
+                let level = match self.show.get(self.show.root.presets, preset_number as usize) {
+                    Some(preset) if fading => scene_level * preset_fade_in(&preset, clock - slot.region_start),
+                    _ => scene_level,
+                };
+
+                let mut layer = Self::new_layer(preset_number, scene_index as i32);
+                self.finish_layer(&mut layer, time, level);
+                self.push_layer(&mut count, &layer);
             }
         }
 
@@ -1203,7 +1272,7 @@ impl<'a> Engine<'a> {
         let layers = match self.rt.mode {
             Mode::Idle => 0,
             Mode::Timeline => self.timeline_layers(time, now),
-            Mode::Preview => self.preview_layers(time),
+            Mode::Preview => self.preview_layers(time, now),
             Mode::Live => self.live_layers(time, now),
         };
 
