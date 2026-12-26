@@ -93,14 +93,14 @@ engine.render(now_us, &mut universes);
 
 The inputs, each with its time in microseconds where it has one (`crates/core/src/engine/mod.rs`):
 
-| Inputs         | Calls                                                                                                                |
-| -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| What plays     | `play_timeline`, `play_preview` with `select_preset`, `set_step_preview`, `select_scene`, `play_live`, `stop`        |
-| The timeline   | `set_position`, `hold`, `go`, `forget_holds`, `add_hold`, `set_holding`                                              |
-| The tempo      | `set_tempo`, `tap`, `beat_one`, `set_beats`                                                                          |
-| Scenes by hand | `live_scene`, `live_flash`, `live_dimmer`, `live_speed`, `live_reset`, `live_idle`                                   |
-| The rest       | `set_master_dimmer`, `set_blackout`, `identify`, `reset_fixture`, `lamp_on`, `set_override`, `audio_frame`           |
-| A frame        | `render` writes the universes; `value` and `values` give the value of each channel of each part (for the 3D preview) |
+| Inputs         | Calls                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| What plays     | `play_timeline`, `play_preview` with `select_preset`, `set_step_preview`, `select_scene`, `fade_scene`, `play_live`, `stop` |
+| The timeline   | `set_position`, `hold`, `go`, `forget_holds`, `add_hold`, `set_holding`                                                     |
+| The tempo      | `set_tempo`, `tap`, `beat_one`, `set_beats`                                                                                 |
+| Scenes by hand | `live_scene`, `live_flash`, `live_dimmer`, `live_speed`, `live_reset`, `live_idle`                                          |
+| The rest       | `set_master_dimmer`, `set_blackout`, `identify`, `reset_fixture`, `lamp_on`, `set_override`, `audio_frame`                  |
+| A frame        | `render` writes the universes; `value` and `values` give the value of each channel of each part (for the 3D preview)        |
 
 ### Through `engine.wasm` (a browser, a JVM)
 

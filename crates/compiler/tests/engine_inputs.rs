@@ -286,6 +286,153 @@ fn scenes_picked_by_hand_fade_in_real_time() {
     assert_eq!(player.now(6100)[11], 0);
 }
 
+/// two scenes on the same par: the first one red, the second one blue, with the passed fades of the preset of the second
+fn two_scenes(first: Value, second: Value, preset_fades: Value) -> Compiled {
+    let mut project = par_project(
+        look(json!([{ "type": "ColorIntensity", "color": "Red", "valuePercentage": 1 }])),
+        json!([{ "type": "curve", "uuid": "curve", "curveType": "sine", "lengthMillis": 4000, "amplitude": 1, "position": 0.5, "capabilities": [{ "type": "ColorIntensity", "color": "Green" }] }]),
+        first,
+    );
+    let mut blue = preset_fades;
+    blue["uuid"] = json!("blue");
+    blue["fixtures"] = json!([{ "fixtureUuid": "par" }]);
+    blue["steps"] = look(json!([{ "type": "ColorIntensity", "color": "Blue", "valuePercentage": 1 }]));
+    project["presets"].as_array_mut().unwrap().push(blue);
+    let mut second = second;
+    second["uuid"] = json!("second");
+    second["presetUuids"] = json!(["blue"]);
+    project["scenes"].as_array_mut().unwrap().push(second);
+    compiled(project)
+}
+
+/// the red and the blue of the par of a frame of the preview at a real time, whose clock is that time as well
+fn red_and_blue(player: &mut Player, millis: u64) -> [u8; 2] {
+    player.engine.set_position(millis * 1000, millis as i64 * 1000, false);
+    let universes = player.now(millis);
+    [universes[11], universes[13]]
+}
+
+#[test]
+fn the_preview_fades_from_one_scene_to_the_next() {
+    let fades = json!({ "fadeInMillis": 1000, "fadeOutMillis": 1000 });
+    let compiled = two_scenes(fades.clone(), fades, json!({}));
+    let mut memory = Vec::new();
+    let mut player = Player::new(&compiled, &mut memory);
+
+    player.engine.play_preview(false);
+    player.engine.select_scene(0, true);
+    assert_eq!(red_and_blue(&mut player, 10_000), [255, 0]);
+
+    // from one to the other: the host tells what is selected with each frame, which leaves the fades alone
+    player.engine.fade_scene(10_000_000, 0, false);
+    player.engine.fade_scene(10_000_000, 1, true);
+    assert_eq!(red_and_blue(&mut player, 10_000), [255, 0]);
+
+    for (millis, colors) in [(10_250, [191, 63]), (10_500, [127, 127])] {
+        player.engine.play_preview(false);
+        player.engine.clear_scenes();
+        player.engine.select_scene(1, true);
+        assert_eq!(red_and_blue(&mut player, millis), colors);
+    }
+
+    // back half way: both go on from where they are
+    player.engine.fade_scene(10_500_000, 1, false);
+    player.engine.fade_scene(10_500_000, 0, true);
+    assert_eq!(red_and_blue(&mut player, 10_500), [127, 127]);
+    assert_eq!(red_and_blue(&mut player, 11_000), [255, 63]);
+    assert_eq!(red_and_blue(&mut player, 11_500), [255, 0]);
+
+    // selected at once in between, or the fades ended: nothing is left of them
+    player.engine.fade_scene(12_000_000, 0, false);
+    player.engine.fade_scene(12_000_000, 1, true);
+    player.engine.select_scene(1, false);
+    player.engine.select_scene(0, true);
+    assert_eq!(red_and_blue(&mut player, 12_500), [255, 0]);
+    player.engine.fade_scene(13_000_000, 0, false);
+    player.engine.fade_scene(13_000_000, 1, true);
+    assert_eq!(red_and_blue(&mut player, 13_500), [127, 127]);
+    player.engine.live_reset();
+    assert_eq!(red_and_blue(&mut player, 13_500), [0, 255]);
+
+    // the timeline or the scenes picked by hand played in between end them as well
+    player.engine.fade_scene(14_000_000, 1, false);
+    player.engine.fade_scene(14_000_000, 0, true);
+    player.engine.play_live(14_000_000);
+    player.engine.live_scene(14_000_000, 1, true);
+    player.engine.live_scene(14_100_000, 1, false);
+    player.engine.play_preview(false);
+    assert_eq!(red_and_blue(&mut player, 14_200), [255, 0]);
+}
+
+#[test]
+fn the_preview_switches_scenes_without_fades_at_once() {
+    let compiled = two_scenes(json!({}), json!({}), json!({}));
+    let mut memory = Vec::new();
+    let mut player = Player::new(&compiled, &mut memory);
+
+    player.engine.play_preview(false);
+    player.engine.select_scene(0, true);
+    assert_eq!(red_and_blue(&mut player, 1000), [255, 0]);
+    player.engine.fade_scene(1_000_000, 0, false);
+    player.engine.fade_scene(1_000_000, 1, true);
+    assert_eq!(red_and_blue(&mut player, 1000), [0, 255]);
+
+    // a scene the show doesn't have changes nothing
+    player.engine.fade_scene(1_000_000, 7, true);
+    assert_eq!(red_and_blue(&mut player, 1000), [0, 255]);
+}
+
+#[test]
+fn a_preset_fades_in_with_the_scene_faded_to_in_the_preview() {
+    let faded = |preset: Value, millis: u64| {
+        let compiled = two_scenes(json!({}), json!({ "fadeInMillis": 1000 }), preset);
+        let mut memory = Vec::new();
+        let mut player = Player::new(&compiled, &mut memory);
+        player.engine.play_preview(false);
+        player.engine.select_scene(0, true);
+        player.engine.fade_scene(5_000_000, 0, false);
+        player.engine.fade_scene(5_000_000, 1, true);
+        red_and_blue(&mut player, 5000 + millis)[1]
+    };
+
+    // a quarter of its own fade, half of the one of the scene
+    assert_eq!(faded(json!({ "fadeInMillis": 2000 }), 500), 31);
+    assert_eq!(faded(json!({ "fadeInMillis": 2000 }), 1500), 191);
+    assert_eq!(faded(json!({ "fadeInMillis": 2000 }), 2000), 255);
+
+    // the preview shows a preset with a start of its own from the beginning
+    assert_eq!(faded(json!({ "fadeInMillis": 2000, "startMillis": 3000 }), 1000), 255);
+    assert_eq!(faded(json!({ "fadeInMillis": 2000, "fadeInPre": true }), 1000), 255);
+}
+
+#[test]
+fn a_fade_of_the_preview_leaves_its_effects_where_they_are() {
+    // the green of the first scene follows a sine: faded in, it is where it is without the fade
+    let compiled = two_scenes(json!({ "fadeInMillis": 1000 }), json!({}), json!({}));
+    let green = |fade: bool, millis: u64| {
+        let mut memory = Vec::new();
+        let mut player = Player::new(&compiled, &mut memory);
+        player.engine.play_preview(false);
+
+        if fade {
+            player.engine.select_scene(1, true);
+            player.engine.fade_scene(300_000, 1, false);
+            player.engine.fade_scene(300_000, 0, true);
+        } else {
+            player.engine.select_scene(0, true);
+        }
+
+        player.engine.set_position(millis * 1000, millis as i64 * 1000, false);
+        player.now(millis)[12]
+    };
+
+    for millis in [1300, 1700, 2900, 4100] {
+        assert_eq!(green(true, millis), green(false, millis), "at {millis} ms");
+    }
+
+    assert_ne!(green(false, 1300), green(false, 2900));
+}
+
 #[test]
 fn what_follows_the_beat_runs_on_the_tempo_from_outside() {
     // a sine of one beat on the dimmer: at its top a quarter of a beat in

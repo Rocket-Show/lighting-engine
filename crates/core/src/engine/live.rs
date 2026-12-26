@@ -4,6 +4,9 @@
 //! it still fades in, it fades out from where it got to; picked again while it fades out, it fades in from where it is.
 //! A scene flashed is on at once while it is held, on top of the others. What is timed in milliseconds runs on a clock
 //! of its own, as fast as the speed master makes it run; what follows the beat runs on the beats of the tempo playing.
+//!
+//! The preview fades from one scene to the next with the same slots (`Engine::fade_scene`): only the fades are taken
+//! from them there, its presets play like in the rest of the preview.
 
 use crate::fix::{fix_floor, ratio, scale, BeatClock, Fix, Ns, FIX_ONE};
 use crate::format::Scene;
@@ -134,8 +137,24 @@ impl LiveSlot {
         put_i64(memory, at + 7, self.released);
     }
 
+    /// a scene which has been on for so long that all of its fades are over
+    pub fn on_for_long() -> LiveSlot {
+        LiveSlot {
+            state: ON,
+            region_start: -OPEN_END,
+            start_beats: 0,
+            picked: -OPEN_END,
+            released: 0,
+        }
+    }
+
     pub fn is_playing(&self) -> bool {
         self.state != NONE
+    }
+
+    /// picked and not let go
+    pub fn is_on(&self) -> bool {
+        self.state == ON
     }
 
     /// how far the fade in has come at a moment, 1 without one

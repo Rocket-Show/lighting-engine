@@ -384,6 +384,8 @@ engine_calls! {
     /// Whether the steps of the previewed presets run (from a position on) or hold at the step being edited.
     fn le_set_step_preview(running: u32, start_us: i64) => |engine| engine.set_step_preview(running != 0, start_us);
     fn le_select_scene(scene: u32, selected: u32) => |engine| engine.select_scene(scene, selected != 0);
+    /// A scene is selected for the preview, or no longer, with its fades (`le_live_reset` ends them).
+    fn le_fade_scene(now_us: u64, scene: u32, selected: u32) => |engine| engine.fade_scene(now_us, scene, selected != 0);
     fn le_clear_scenes() => |engine| engine.clear_scenes();
     /// Where the timeline (or the clock of the preview) is at a moment, and whether it runs on from there.
     fn le_set_position(now_us: u64, position_us: i64, running: u32) => |engine| engine.set_position(now_us, position_us, running != 0);
