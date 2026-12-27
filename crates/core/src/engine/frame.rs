@@ -210,6 +210,8 @@ impl Positions {
         }
     }
 
+    // (a function of its own, see the module)
+    #[cfg_attr(target_family = "wasm", inline(never))]
     fn set(&mut self, vals: &mut Vals, channel: usize, value: f32) {
         if self.fade >= 1.0 {
             vals.set(channel, value);
