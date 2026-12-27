@@ -433,6 +433,133 @@ fn a_fade_of_the_preview_leaves_its_effects_where_they_are() {
     assert_ne!(green(false, 1300), green(false, 2900));
 }
 
+/// a moving head (pan, tilt, dimmer) which the first scene points to one side and the second one to the other, on top of
+/// a scene which only lights it, each scene changed by the passed fields
+fn two_positions(first: Value, second: Value) -> Compiled {
+    let look = |pan: f32, tilt: f32| {
+        look(json!([
+            { "type": "Intensity", "valuePercentage": 1 },
+            { "type": "Pan", "valuePercentage": pan },
+            { "type": "Tilt", "valuePercentage": tilt }
+        ]))
+    };
+    let scene = |uuid: &str, preset: &str, fields: Value| {
+        let mut scene = fields;
+        scene["uuid"] = json!(uuid);
+        scene["presetUuids"] = json!([preset]);
+        scene
+    };
+    let head = json!([{ "fixtureUuid": "head" }]);
+
+    compiled(json!({
+        "version": 11,
+        "fixtureProfiles": [{ "$profile": "test/moving-head" }],
+        "fixtures": [{ "uuid": "head", "profileUuid": "test/moving-head", "modeShortName": "6ch", "dmxUniverseUuid": "a", "dmxFirstChannel": 0 }],
+        "presetFixtures": head,
+        "presets": [
+            { "uuid": "left", "fixtures": head, "steps": look(0.2, 0.4) },
+            { "uuid": "right", "fixtures": head, "steps": look(0.8, 0.6) },
+            { "uuid": "light", "fixtures": head, "steps": [{ "uuid": "step", "startMillis": 0, "fixtureCapabilityValues": [{ "type": "Intensity", "valuePercentage": 1 }] }] }
+        ],
+        "scenes": [
+            scene("first", "left", first),
+            scene("second", "right", second),
+            scene("third", "light", json!({}))
+        ],
+        "compositions": [{
+            "uuid": "song",
+            "name": "Song",
+            "tracks": [{ "uuid": "top" }, { "uuid": "bottom" }],
+            "scenePlaybackRegions": [
+                { "uuid": "a", "sceneUuid": "first", "trackUuid": "top", "startMillis": 0, "endMillis": 4000 },
+                { "uuid": "b", "sceneUuid": "second", "trackUuid": "bottom", "startMillis": 2000, "endMillis": 6000 }
+            ]
+        }]
+    }))
+}
+
+/// the pan and the tilt of the head as they are sent (without their fine channels)
+fn position(universes: &[u8]) -> [u8; 2] {
+    [universes[0], universes[2]]
+}
+
+#[test]
+fn the_heads_travel_from_one_scene_to_the_next_while_they_fade() {
+    let fades = json!({ "fadeInMillis": 2000, "fadeOutMillis": 2000 });
+    let compiled = two_positions(fades.clone(), fades);
+    let mut memory = Vec::new();
+    let mut player = Player::new(&compiled, &mut memory);
+    player.engine.play_live(0);
+    player.engine.live_scene(0, 0, true);
+
+    // from the dark, the head is where the scene points it from the start
+    assert_eq!(position(player.now(1)), [51, 102]);
+    assert_eq!(position(player.now(1000)), [51, 102]);
+
+    // to the scene below it and back to the one above it
+    for (start, from, to) in [(10_000, 0, 1), (20_000, 1, 0)] {
+        player.engine.live_scene(start * 1000, from, false);
+        player.engine.live_scene(start * 1000, to, true);
+        let mut quarters: Vec<[u8; 2]> = (0..=4)
+            .map(|quarter| position(player.now(start + quarter * 500)))
+            .collect();
+
+        if from == 1 {
+            quarters.reverse();
+        }
+
+        assert_eq!(quarters, [[51, 102], [89, 115], [127, 127], [166, 140], [204, 153]]);
+    }
+
+    // over a scene which only lights the head, there is no position to come from
+    player.engine.live_reset();
+    player.engine.live_scene(30_000_000, 2, true);
+    player.engine.live_scene(30_000_000, 1, true);
+    assert_eq!(position(player.now(30_100)), [204, 153]);
+}
+
+#[test]
+fn the_heads_travel_in_the_preview_and_on_the_timeline_as_well() {
+    let compiled = two_positions(json!({ "fadeOutMillis": 2000 }), json!({}));
+    let mut memory = Vec::new();
+    let mut player = Player::new(&compiled, &mut memory);
+
+    player.engine.play_preview(false);
+    player.engine.select_scene(0, true);
+    assert_eq!(position(player.now(5000)), [51, 102]);
+    player.engine.fade_scene(5_000_000, 0, false);
+    player.engine.fade_scene(5_000_000, 1, true);
+    assert_eq!(position(player.now(6000)), [127, 127]);
+    assert_eq!(position(player.now(7000)), [204, 153]);
+
+    // the clip on top fades out over the last two seconds of its four, over the one below
+    player.engine.play_timeline(0, 0);
+    assert_eq!(position(player.at(1000)), [51, 102]);
+    assert_eq!(position(player.at(3000)), [127, 127]);
+    assert_eq!(position(player.at(3500)), [166, 140]);
+    assert_eq!(position(player.at(4500)), [204, 153]);
+}
+
+#[test]
+fn the_dimmer_of_a_scene_leaves_its_positions_alone() {
+    let compiled = two_positions(json!({ "dimmer": 0.5, "fadeInMillis": 2000 }), json!({}));
+    let mut memory = Vec::new();
+    let mut player = Player::new(&compiled, &mut memory);
+
+    player.engine.play_preview(false);
+    player.engine.select_scene(0, true);
+    player.engine.select_scene(1, true);
+    assert_eq!(position(player.now(0)), [51, 102]);
+
+    // nor does the one it is given by hand, while a fade moves them however dimmed the scene is
+    player.engine.play_live(0);
+    player.engine.live_scene(0, 1, true);
+    player.engine.live_scene(0, 0, true);
+    player.engine.live_dimmer(0, 0.1);
+    assert_eq!(position(player.now(1000)), [127, 127]);
+    assert_eq!(position(player.now(2000)), [51, 102]);
+}
+
 #[test]
 fn what_follows_the_beat_runs_on_the_tempo_from_outside() {
     // a sine of one beat on the dimmer: at its top a quarter of a beat in

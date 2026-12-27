@@ -2,7 +2,9 @@
 
 The cases the engine is compared with: what a project has to look like at each moment. Their expected values were
 recorded from the engines this one replaces, which compute in double precision and come to the very same numbers for
-them.
+them. One thing was changed on purpose since: while a preset fades over another one, the heads travel between their
+positions (behaviour version 3, 27 December 2026), so the pan and the tilt of such frames are recorded from the core (55
+values in 11 of the cases `scenario` and `timing`).
 
 - `cases/*.json`: the cases of one kind in each file, one case per line: its `name`, its `input` and the recorded values
   (`expected`).

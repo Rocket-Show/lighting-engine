@@ -17,7 +17,7 @@ pub const FORMAT_MAJOR: u16 = 1;
 pub const FORMAT_MINOR: u16 = 1;
 
 /// Counts up with every change of the engine which changes the values it comes to.
-pub const BEHAVIOUR_VERSION: u32 = 2;
+pub const BEHAVIOUR_VERSION: u32 = 3;
 
 pub const HEADER_SIZE: usize = 48;
 pub const CHUNK_ENTRY_SIZE: usize = 12;

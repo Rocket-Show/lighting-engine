@@ -191,8 +191,65 @@ fn slot_of(v: &CapV) -> Option<f32> {
     }
 }
 
-/// Mix the values for the capabilities a preset gives a fixture over its channels. `curve_on_dimmer` tells whether an
-/// effect of the preset plays on the dimmer (which counts as lighting it).
+/// Where a preset points the heads over the ones below it, while it fades: from their position to its own, so that the
+/// heads travel with the light from one scene to the next. Without a position below, they are where the preset points
+/// them from the start, before it lights them.
+struct Positions {
+    fade: f32,
+    /// the channels positioned so far, with what the presets below put on them
+    below: [(usize, Option<f32>); MAX_AXES],
+    count: usize,
+}
+
+impl Positions {
+    fn new(fade: f32) -> Positions {
+        Positions {
+            fade,
+            below: [(0, None); MAX_AXES],
+            count: 0,
+        }
+    }
+
+    fn set(&mut self, vals: &mut Vals, channel: usize, value: f32) {
+        if self.fade >= 1.0 {
+            vals.set(channel, value);
+            return;
+        }
+
+        let known = self
+            .below
+            .iter()
+            .take(self.count)
+            .find(|(positioned, _)| *positioned == channel);
+
+        let below = match known {
+            // a later value of the preset takes the place of its earlier one
+            Some((_, below)) => *below,
+            None => {
+                let below = if vals.touched(channel) { vals.get(channel) } else { None };
+
+                if let Some(slot) = self.below.get_mut(self.count) {
+                    *slot = (channel, below);
+                    self.count += 1;
+                }
+
+                below
+            }
+        };
+
+        vals.set(
+            channel,
+            match below {
+                Some(below) => below * (1.0 - self.fade) + value * self.fade,
+                None => value,
+            },
+        );
+    }
+}
+
+/// Mix the values for the capabilities a preset gives a fixture over its channels, `intensity` of them reaching the
+/// stage, which has come `fade` of the way through its fades. `curve_on_dimmer` tells whether an effect of the preset
+/// plays on the dimmer (which counts as lighting it).
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_family = "wasm", inline(never))]
 pub(super) fn mix_caps(
@@ -201,6 +258,7 @@ pub(super) fn mix_caps(
     caps: &mut CapList,
     vals: &mut Vals,
     intensity: f32,
+    fade: f32,
     preset_flags: u32,
     curve_on_dimmer: &dyn Fn() -> bool,
     ctx: &Ctx,
@@ -209,6 +267,7 @@ pub(super) fn mix_caps(
     let channels = layout.channels;
     let count = channels.len();
     let mut has_color = false;
+    let mut positions = Positions::new(fade);
 
     // how bright the fixture lights below this preset and how bright the preset lights it, to blend the colors
     let below = if layout.dimmer >= 0 {
@@ -297,7 +356,7 @@ pub(super) fn mix_caps(
 
                 if let Some(chan) = show.get(channels, channel) {
                     if let Some(played) = pan_tilt_value(show, &chan, &value, mirror, Some(ctx)) {
-                        vals.set(channel, played);
+                        positions.set(vals, channel, played);
                     }
                 }
 
@@ -908,7 +967,7 @@ fn identify(show: &Show, info: &PartInfo, vals: &mut Vals, time: Ns) {
         fan_place: None,
         fixture: u32::MAX,
     };
-    mix_caps(show, info, &mut caps, vals, 1.0, 0, &|| false, &ctx);
+    mix_caps(show, info, &mut caps, vals, 1.0, 1.0, 0, &|| false, &ctx);
 }
 
 /// Work out the values of every part of every fixture for the moment of a frame.
@@ -1028,6 +1087,7 @@ pub(super) fn render_parts(show: &Show, rt: &Runtime, m: &mut Memory, frame: &Fr
                     &mut caps,
                     &mut vals,
                     layer.intensity,
+                    layer.fade,
                     preset.flags,
                     &curve_on_dimmer,
                     &ctx,
