@@ -200,6 +200,11 @@ const LAYER_REGION: u32 = 1;
 const LAYER_LIVE: u32 = 2;
 const LAYER_PHASED: u32 = 4;
 const LAYER_ON_BEAT: u32 = 8;
+/// The fade of a layer is kept in the upper half of its flags: a show says how much memory it is played in, and one
+/// compiled before the layers had it still plays.
+const LAYER_FLAGS: u32 = 0xffff;
+const LAYER_FADE_SHIFT: u32 = 16;
+const LAYER_FADE_FULL: f32 = 65535.0;
 
 /// A preset playing at the moment of a frame, with what is the same for all of its fixtures.
 #[derive(Clone, Copy, Debug)]
@@ -213,6 +218,8 @@ struct Layer {
     region_end: Ns,
     /// how much of the preset reaches the stage
     intensity: f32,
+    /// how far it has faded in or is not yet faded out (1: all of it), whatever its scene is dimmed to
+    fade: f32,
     /// what it plays, unless its steps chase over its fixtures
     sel: StepSel,
     /// the time its steps have run for, before the chase of a fixture is taken away
@@ -229,12 +236,13 @@ impl Layer {
 
         Layer {
             preset: get(memory, at),
-            flags: get(memory, at + 1),
+            flags: get(memory, at + 1) & LAYER_FLAGS,
             scene: get(memory, at + 2) as i32,
             region: get(memory, at + 3) as i32,
             region_start: get_i64(memory, at + 4),
             region_end: get_i64(memory, at + 6),
             intensity: f32::from_bits(get(memory, at + 8)),
+            fade: (get(memory, at + 1) >> LAYER_FADE_SHIFT) as f32 / LAYER_FADE_FULL,
             sel: StepSel {
                 from: get(memory, at + 9) as i32,
                 to: get(memory, at + 10),
@@ -249,7 +257,8 @@ impl Layer {
     fn store(&self, memory: &mut [u32], index: usize) {
         let at = index * LAYER_WORDS;
         put(memory, at, self.preset);
-        put(memory, at + 1, self.flags);
+        let fade = (self.fade.clamp(0.0, 1.0) * LAYER_FADE_FULL + 0.5) as u32;
+        put(memory, at + 1, self.flags | fade << LAYER_FADE_SHIFT);
         put(memory, at + 2, self.scene as u32);
         put(memory, at + 3, self.region as u32);
         put_i64(memory, at + 4, self.region_start);
@@ -368,8 +377,15 @@ fn preset_play_end(preset: &Preset, scene: Option<&Scene>, start: Ns, end: Ns) -
 /// How much of a preset reaches the stage at a moment: the dimmer of its scene, and the fades of the scene and of the
 /// preset on its clip (start and end).
 pub fn preset_intensity(preset: &Preset, scene: Option<&Scene>, region: Option<(Ns, Ns)>, time: Ns) -> f32 {
-    let mut scene_intensity = scene.map(|scene| scene.dimmer).unwrap_or(1.0);
-    let mut own_intensity = 1.0;
+    let (scene_fade, own_fade) = preset_fades(preset, scene, region, time);
+
+    scene.map(|scene| scene.dimmer).unwrap_or(1.0) * scene_fade * own_fade
+}
+
+/// How far the scene of a preset and the preset itself have faded in or are not yet faded out at a moment (1: all of it).
+fn preset_fades(preset: &Preset, scene: Option<&Scene>, region: Option<(Ns, Ns)>, time: Ns) -> (f32, f32) {
+    let mut scene_fade = 1.0;
+    let mut own_fade = 1.0;
 
     if let Some((start, end)) = region {
         if let Some(scene) = scene {
@@ -378,9 +394,9 @@ pub fn preset_intensity(preset: &Preset, scene: Option<&Scene>, region: Option<(
             let scene_end = scene_end(Some(scene), end);
 
             if time > scene_end.saturating_sub(scene.fade_out) && time < scene_end {
-                scene_intensity *= transition_curve(scene.fade_out_curve, ratio(scene_end - time, scene.fade_out));
+                scene_fade = transition_curve(scene.fade_out_curve, ratio(scene_end - time, scene.fade_out));
             } else if time < scene_start.saturating_add(scene.fade_in) && time > scene_start {
-                scene_intensity *= transition_curve(scene.fade_in_curve, ratio(time - scene_start, scene.fade_in));
+                scene_fade = transition_curve(scene.fade_in_curve, ratio(time - scene_start, scene.fade_in));
             }
         }
 
@@ -388,13 +404,13 @@ pub fn preset_intensity(preset: &Preset, scene: Option<&Scene>, region: Option<(
         let play_end = preset_play_end(preset, scene, start, end);
 
         if time > play_end.saturating_sub(preset.fade_out) && time < play_end {
-            own_intensity = transition_curve(preset.fade_out_curve, ratio(play_end - time, preset.fade_out));
+            own_fade = transition_curve(preset.fade_out_curve, ratio(play_end - time, preset.fade_out));
         } else if time < play_start.saturating_add(preset.fade_in) && time > play_start {
-            own_intensity = transition_curve(preset.fade_in_curve, ratio(time - play_start, preset.fade_in));
+            own_fade = transition_curve(preset.fade_in_curve, ratio(time - play_start, preset.fade_in));
         }
     }
 
-    scene_intensity * own_intensity
+    (scene_fade, own_fade)
 }
 
 /// How far a preset has faded in a while after its scene was faded to in the preview. One which starts later in its
@@ -933,7 +949,9 @@ impl<'a> Engine<'a> {
 
     /// Work out what is the same for all fixtures of a preset playing: how much of it reaches the stage, how long its
     /// steps and its effects have run for.
-    fn finish_layer(&self, layer: &mut Layer, time: Ns, scene_level: f32) {
+    /// `scene_level` and `scene_fade` are what the scene comes to where its clip does not say it: picked by hand, or
+    /// faded to in the preview.
+    fn finish_layer(&self, layer: &mut Layer, time: Ns, scene_level: f32, scene_fade: f32) {
         let preset = match self.show.get(self.show.root.presets, layer.preset as usize) {
             Some(preset) => preset,
             None => return,
@@ -950,6 +968,7 @@ impl<'a> Engine<'a> {
 
         if !layer.has(LAYER_REGION) {
             layer.intensity = scene_level * preset_intensity(&preset, scene.as_ref(), None, time);
+            layer.fade = scene_fade;
             layer.effect_time = time;
 
             if self.rt.step_preview_running {
@@ -985,12 +1004,13 @@ impl<'a> Engine<'a> {
 
         let region = (layer.region_start, layer.region_end);
 
-        layer.intensity = if live {
-            // the fades of the scene are worked out in real time, the ones of the preset on the clock of the scenes
-            scene_level * preset_intensity(&preset, None, Some(region), time)
-        } else {
-            preset_intensity(&preset, scene.as_ref(), Some(region), time)
-        };
+        // the fades of a scene picked by hand are worked out in real time, the ones of its presets on the clock of the
+        // scenes
+        let faded_scene = if live { None } else { scene.as_ref() };
+        let (clip_fade, own_fade) = preset_fades(&preset, faded_scene, Some(region), time);
+
+        layer.intensity = scene_level * preset_intensity(&preset, faded_scene, Some(region), time);
+        layer.fade = scene_fade * clip_fade * own_fade;
 
         let start = if preset.flags & preset_flag::START != 0 {
             layer.region_start.saturating_add(preset.start)
@@ -1033,6 +1053,7 @@ impl<'a> Engine<'a> {
             region_start: 0,
             region_end: 0,
             intensity: 1.0,
+            fade: 1.0,
             sel: StepSel::single(0),
             steps_base: 0,
             effect_time: 0,
@@ -1126,7 +1147,7 @@ impl<'a> Engine<'a> {
                 layer.beats_played = frame_beats.wrapping_sub(get_i64(self.m.region_beats, at + 1));
             }
 
-            self.finish_layer(&mut layer, time, 1.0);
+            self.finish_layer(&mut layer, time, 1.0, 1.0);
             layer.store(self.m.layers, index);
         }
 
@@ -1145,7 +1166,7 @@ impl<'a> Engine<'a> {
             // only the selected preset (if it's still there)
             if self.rt.preset >= 0 && (self.rt.preset as usize) < self.show.root.presets.len() {
                 let mut layer = Self::new_layer(self.rt.preset as u32, -1);
-                self.finish_layer(&mut layer, time, 1.0);
+                self.finish_layer(&mut layer, time, 1.0, 1.0);
                 self.push_layer(&mut count, &layer);
             }
 
@@ -1187,7 +1208,7 @@ impl<'a> Engine<'a> {
                 };
 
                 let mut layer = Self::new_layer(preset_number, scene_index as i32);
-                self.finish_layer(&mut layer, time, level);
+                self.finish_layer(&mut layer, time, level, level);
                 self.push_layer(&mut count, &layer);
             }
         }
@@ -1220,9 +1241,8 @@ impl<'a> Engine<'a> {
                     continue;
                 }
 
-                let level = slot.level(&scene, flash, now)
-                    * scene.dimmer
-                    * f32::from_bits(get(self.m.scene_dimmers, scene_index));
+                let fade = slot.level(&scene, flash, now);
+                let level = fade * scene.dimmer * f32::from_bits(get(self.m.scene_dimmers, scene_index));
 
                 for preset_index in (0..scene.presets.len()).rev() {
                     let preset_number = match self.show.get(scene.presets, preset_index) {
@@ -1247,7 +1267,7 @@ impl<'a> Engine<'a> {
                     layer.region_start = slot.region_start;
                     layer.region_end = OPEN_END;
                     layer.beats_played = self.rt.live.beats.wrapping_sub(slot.start_beats);
-                    self.finish_layer(&mut layer, time, level);
+                    self.finish_layer(&mut layer, time, level, fade);
                     self.push_layer(&mut count, &layer);
                 }
             }
